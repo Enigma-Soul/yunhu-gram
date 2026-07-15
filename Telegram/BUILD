@@ -164,25 +164,10 @@ minimum_os_version = "13.0"
 
 notificationServiceExtensionVersion = "v1"
 
+# 云湖客户端只保留英文与简体中文,其余语言 lproj 已删除。
+# 原本这里列出 18 个语言,genrule 会 touch 生成空 Localizable.strings 占位;
+# 现清空列表,不再生成空 lproj。简中(zh-Hans)作为真实 lproj 目录提供翻译。
 empty_languages = [
-    "ar",
-    "be",
-    "ca",
-    "de",
-    "es",
-    "fa",
-    "fr",
-    "id",
-    "it",
-    "ko",
-    "ms",
-    "nl",
-    "pl",
-    "pt",
-    "ru",
-    "tr",
-    "uk",
-    "uz",
 ]
 
 [
@@ -536,14 +521,22 @@ aps_fragment = "" if telegram_aps_environment == "" else """
 """.format(telegram_aps_environment=telegram_aps_environment)
 
 app_groups_fragment = """
-    <key>com.apple.security.application-groups</key>
-    <array>
-        <string>group.{telegram_bundle_id}</string>
-    </array>
     <key>application-identifier</key>
     <string>{telegram_team_id}.{telegram_bundle_id}</string>
 """.format(
     telegram_team_id=telegram_team_id,
+    telegram_bundle_id=telegram_bundle_id
+)
+
+# application-groups 需要 Apple 开发者账号开通对应 capability。
+# 本地免签名/ad-hoc 构建(供 LiveContainer 重签)时,enable_icloud=false 一并关闭
+# application-groups,只保留必需的 application-identifier,避免系统因证书无该权限而拒绝启动。
+app_groups_entitlement_fragment = "" if not telegram_enable_icloud else """
+    <key>com.apple.security.application-groups</key>
+    <array>
+        <string>group.{telegram_bundle_id}</string>
+    </array>
+""".format(
     telegram_bundle_id=telegram_bundle_id
 )
 
@@ -579,6 +572,7 @@ plist_fragment(
     template = "".join([
         aps_fragment,
         app_groups_fragment,
+        app_groups_entitlement_fragment,
         siri_fragment,
         associated_domains_fragment,
         icloud_fragment,
@@ -629,7 +623,7 @@ plist_fragment(
     template =
     """
     <key>CFBundleDisplayName</key>
-    <string>Telegram</string>
+    <string>云湖</string>
     """
 )
 
@@ -1568,11 +1562,11 @@ plist_fragment(
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Telegram</string>
+    <string>云湖</string>
     <key>CFBundleIdentifier</key>
     <string>{telegram_bundle_id}</string>
     <key>CFBundleName</key>
-    <string>Telegram</string>
+    <string>云湖</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleSignature</key>

@@ -1,0 +1,12 @@
+/* Localized versions of Info.plist keys */
+
+"NSContactsUsageDescription" = "云湖需要上传你的通讯录到云端服务器,以便在各设备间与好友建立连接。";
+"NSLocationWhenInUseUsageDescription" = "当向好友发送位置时,云湖需要访问位置以在地图上显示。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "当选择在聊天中共享实时位置时,云湖需要在后台访问你的位置,以便在共享期间持续更新。";
+"NSLocationAlwaysUsageDescription" = "当选择在聊天中共享实时位置时,云湖需要在后台访问你的位置,以便在共享期间持续更新。从 Apple Watch 发送位置也需要此权限。";
+"NSCameraUsageDescription" = "云湖需要此权限以便你拍摄和分享照片、视频,以及进行视频通话。";
+"NSPhotoLibraryUsageDescription" = "云湖需要此权限以便你从相册分享照片和视频,以及保存拍摄的内容。";
+"NSPhotoLibraryAddUsageDescription" = "云湖需要此权限以便你将照片和视频保存到相册。";
+"NSMicrophoneUsageDescription" = "云湖需要此权限以便你录制和分享语音消息及带声音的视频。";
+"NSSiriUsageDescription" = "你可以使用 Siri 发送消息。";
+"NSFaceIDUsageDescription" = "你可以使用 Face ID 解锁应用。";
