@@ -124,6 +124,7 @@ public final class YunhuWsClient {
         )
         self.sendJSON(loginFrame)
         self.emitState(.loggingIn)
+        YunhuLog.log("WS connecting, sent login frame userId=\(config.userId)")
 
         // 登录后短暂等待即视为已连接(服务端未定义显式 login_ack);
         // 后续真正存活由 heartbeat_ack 验证。
@@ -143,6 +144,7 @@ public final class YunhuWsClient {
             guard let self = self else { return }
             if self.heartbeatAckPending {
                 // 上一轮心跳未收到 ack,视为断线。
+                YunhuLog.error("WS heartbeat timeout, reconnecting")
                 self.reconnect()
                 return
             }
@@ -182,7 +184,7 @@ public final class YunhuWsClient {
         do {
             wrapper = try Yh_WsWrapper(serializedBytes: data)
         } catch {
-            // 非法二进制帧,忽略。
+            YunhuLog.error("WS binary decode failed, \(data.count) bytes dropped")
             return
         }
         let cmd = wrapper.info.cmd
@@ -191,6 +193,7 @@ public final class YunhuWsClient {
         switch cmd {
         case YunhuWsCmd.pushMessage:
             if let m = try? Yh_PushMessage(serializedBytes: any.value) {
+                YunhuLog.log("WS frame push_message chatID=\(m.chatID) seq=\(m.msgSeq)")
                 self.framePipe.putNext(.pushMessage(m))
             }
         case YunhuWsCmd.editMessage:
@@ -221,6 +224,7 @@ public final class YunhuWsClient {
             self.heartbeatAckPending = false
             self.framePipe.putNext(.heartbeatAck)
         default:
+            YunhuLog.log("WS frame unknown cmd=\(cmd)")
             self.framePipe.putNext(.unknown(cmd: cmd, typeURL: any.typeURL, value: any.value))
         }
     }
@@ -251,6 +255,7 @@ public final class YunhuWsClient {
         guard self.shouldReconnect else { return }
         self.reconnectAttempt += 1
         let delay = self.backoffDelay(for: self.reconnectAttempt)
+        YunhuLog.log("WS reconnect attempt #\(self.reconnectAttempt) after \(String(format: "%.1f", delay))s")
         self.emitState(.reconnecting(afterDelay: delay))
         self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self, self.shouldReconnect else { return }

@@ -92,12 +92,15 @@ public final class YunhuHttpClient {
         return Signal { subscriber in
             var request = URLRequest(url: url)
             request.setValue(referer, forHTTPHeaderField: "Referer")
+            YunhuLog.log("GET \(url.lastPathComponent)")
             let task = self.session.dataTask(with: request) { data, response, error in
                 switch Self.handleResponse(data: data, response: response, error: error) {
                 case let .success(result):
+                    YunhuLog.log("GET \(url.lastPathComponent) -> \(result.count) bytes")
                     subscriber.putNext(result)
                     subscriber.putCompletion()
                 case let .failure(error):
+                    YunhuLog.error("GET \(url.lastPathComponent) failed: \(error)")
                     subscriber.putError(error)
                 }
             }
@@ -129,12 +132,15 @@ public final class YunhuHttpClient {
                 request.setValue(token, forHTTPHeaderField: YunhuConstants.tokenHeader)
             }
             request.httpBody = body
+            YunhuLog.log("HTTP \(method) \(path)")
             let task = self.session.dataTask(with: request) { data, response, error in
                 switch Self.handleResponse(data: data, response: response, error: error) {
                 case let .success(result):
+                    YunhuLog.log("HTTP \(method) \(path) -> \(result.count) bytes")
                     subscriber.putNext(result)
                     subscriber.putCompletion()
                 case let .failure(error):
+                    YunhuLog.error("HTTP \(method) \(path) failed: \(error)")
                     subscriber.putError(error)
                 }
             }

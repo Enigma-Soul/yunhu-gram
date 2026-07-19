@@ -21,8 +21,9 @@ public final class YunhuAuth {
         self.store = store
         // 启动时尝试恢复已存会话。
         if let saved = store.loadSession() {
-            let _ = self.sessionAtomic.swap(saved)
+            self.sessionAtomic.swap(saved)
             self.httpClient.setToken(saved.token)
+            YunhuLog.log("session restored from store userId=\(saved.userId)")
         }
     }
 
@@ -185,11 +186,13 @@ public final class YunhuAuth {
     /// 登录拿到 token 后:注入 token -> 取 userId -> 组装并持久化会话。
     private func completeLogin(token: String, deviceId: String, platform: YunhuPlatform) -> Signal<YunhuSession, YunhuError> {
         self.httpClient.setToken(token)
+        YunhuLog.log("login completeLogin: token set, fetching userInfo")
         return self.fetchUserInfo()
         |> map { info -> YunhuSession in
             let session = YunhuSession(userId: info.userId, token: token, deviceId: deviceId, platform: platform)
-            let _ = self.sessionAtomic.swap(session)
+            self.sessionAtomic.swap(session)
             self.store.saveSession(session)
+            YunhuLog.log("login success userId=\(info.userId) name=\(info.name)")
             return session
         }
     }
