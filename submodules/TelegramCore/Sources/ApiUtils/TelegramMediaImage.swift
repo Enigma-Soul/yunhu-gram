@@ -6,6 +6,27 @@ import TelegramApi
 func telegramMediaImageRepresentationsFromApiSizes(datacenterId: Int32, photoId: Int64, accessHash: Int64, fileReference: Data?, sizes: [Api.PhotoSize]) -> (immediateThumbnail: Data?, representations:  [TelegramMediaImageRepresentation]) {
     var immediateThumbnailData: Data?
     var representations: [TelegramMediaImageRepresentation] = []
+    // 云湖 HTTP 图片:dcId==-1 表示 fileReference 存的是图片 URL(UTF8),
+    // 用 HttpReferenceMediaResource 直接走 HTTP 加载,绕开 MTProto datacenter。
+    if datacenterId == -1, let urlData = fileReference, let url = String(data: urlData, encoding: .utf8), !url.isEmpty {
+        for size in sizes {
+            switch size {
+            case let .photoSize(photoSizeData):
+                let (w, h) = (photoSizeData.w, photoSizeData.h)
+                let resource = HttpReferenceMediaResource(url: url, size: Int64(photoSizeData.size))
+                representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
+            case let .photoCachedSize(photoCachedSizeData):
+                let (w, h) = (photoCachedSizeData.w, photoCachedSizeData.h)
+                let resource = HttpReferenceMediaResource(url: url, size: nil)
+                representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
+            case let .photoStrippedSize(photoStrippedSizeData):
+                immediateThumbnailData = photoStrippedSizeData.bytes.makeData()
+            default:
+                break
+            }
+        }
+        return (immediateThumbnailData, representations)
+    }
     for size in sizes {
         switch size {
             case let .photoCachedSize(photoCachedSizeData):

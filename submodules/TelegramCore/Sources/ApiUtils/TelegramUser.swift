@@ -9,7 +9,14 @@ func parsedTelegramProfilePhoto(_ photo: Api.UserProfilePhoto) -> [TelegramMedia
             let (flags, id, strippedThumb, dcId) = (userProfilePhotoData.flags, userProfilePhotoData.photoId, userProfilePhotoData.strippedThumb, userProfilePhotoData.dcId)
             let hasVideo = (flags & (1 << 0)) != 0
             let isPersonal = (flags & (1 << 2)) != 0
-            
+
+            // 云湖 HTTP 头像:dcId==-1,strippedThumb 存 URL(UTF8),用 HttpReferenceMediaResource。
+            if dcId == -1, let urlData = strippedThumb?.makeData(), let url = String(data: urlData, encoding: .utf8), !url.isEmpty {
+                let resource = HttpReferenceMediaResource(url: url, size: nil)
+                representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 640, height: 640), resource: resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: hasVideo, isPersonal: isPersonal))
+                return representations
+            }
+
             let smallResource: TelegramMediaResource
             let fullSizeResource: TelegramMediaResource
 

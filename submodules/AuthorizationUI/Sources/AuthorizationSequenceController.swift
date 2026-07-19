@@ -3,6 +3,7 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import TelegramCore
+import YunhuCore
 import SwiftSignalKit
 import MtProtoKit
 import MessageUI
@@ -207,27 +208,31 @@ public final class AuthorizationSequenceController: NavigationController, ASAuth
                 let _ = (authorizationPushConfiguration
                 |> deliverOnMainQueue).startStandalone(next: { [weak self] authorizationPushConfiguration in
                     if let strongSelf = self {
-                        strongSelf.actionDisposable.set((sendAuthorizationCode(accountManager: strongSelf.sharedContext.accountManager, account: strongSelf.account, phoneNumber: number, apiId: strongSelf.apiId, apiHash: strongSelf.apiHash, pushNotificationConfiguration: authorizationPushConfiguration, firebaseSecretStream: strongSelf.sharedContext.firebaseSecretStream, syncContacts: syncContacts, disableAuthTokens: disableAuthTokens, forcedPasswordSetupNotice: { value in
-                            guard let entry = EngineCodableEntry(ApplicationSpecificCounterNotice(value: value)) else {
-                                return nil
-                            }
-                            return (ApplicationSpecificNotice.forcedPasswordSetupKey(), entry)
-                        }) |> deliverOnMainQueue).startStrict(next: { [weak self] result in
-                            if let strongSelf = self {
-                                switch result {
-                                case let .sentCode(account):
-                                    controller?.inProgress = false
-                                    strongSelf.account = account
-                                    strongSelf.inAppPurchaseManager = InAppPurchaseManager(engine: .unauthorized(strongSelf.engine))
-                                case .loggedIn:
-                                    break
+                        // 云湖发码需人机验证:先获取 captcha 图片,present 输入框,
+                        // 用户输入后带 captchaCode/captchaId 调 sendAuthorizationCode。
+                        // 未安装 YunhuCore 时 yunhuCaptcha=nil,走原 MTProto 流程。
+                        let proceedWithCaptcha: (String, String) -> Void = { captchaCode, captchaId in
+                            strongSelf.actionDisposable.set((sendAuthorizationCode(accountManager: strongSelf.sharedContext.accountManager, account: strongSelf.account, phoneNumber: number, apiId: strongSelf.apiId, apiHash: strongSelf.apiHash, pushNotificationConfiguration: authorizationPushConfiguration, firebaseSecretStream: strongSelf.sharedContext.firebaseSecretStream, syncContacts: syncContacts, disableAuthTokens: disableAuthTokens, forcedPasswordSetupNotice: { value in
+                                guard let entry = EngineCodableEntry(ApplicationSpecificCounterNotice(value: value)) else {
+                                    return nil
                                 }
-                            }
-                        }, error: { error in
-                            if let strongSelf = self, let controller = controller {
-                                controller.inProgress = false
-                                
-                                let text: String
+                                return (ApplicationSpecificNotice.forcedPasswordSetupKey(), entry)
+                            }, yunhuCaptcha: (captchaCode, captchaId)) |> deliverOnMainQueue).startStrict(next: { [weak self] result in
+                                if let strongSelf = self {
+                                    switch result {
+                                    case let .sentCode(account):
+                                        controller?.inProgress = false
+                                        strongSelf.account = account
+                                        strongSelf.inAppPurchaseManager = InAppPurchaseManager(engine: .unauthorized(strongSelf.engine))
+                                    case .loggedIn:
+                                        break
+                                    }
+                                }
+                            }, error: { error in
+                                if let strongSelf = self, let controller = controller {
+                                    controller.inProgress = false
+
+                                    let text: String
                                 var actions: [TextAlertAction] = []
                                 switch error {
                                     case .limitExceeded:
@@ -276,27 +281,13 @@ public final class AuthorizationSequenceController: NavigationController, ASAuth
                                             AuthorizationSequenceController.presentEmailComposeController(sharedContext: strongSelf.sharedContext, address: "recover@telegram.org", subject: strongSelf.presentationData.strings.Login_PhoneBannedEmailSubject(formattedNumber).string, body: strongSelf.presentationData.strings.Login_PhoneBannedEmailBody(formattedNumber, appVersion, systemVersion, locale, mnc).string, from: controller, presentationData: strongSelf.presentationData)
                                         }))
                                     case let .generic(info):
-                                        text = strongSelf.presentationData.strings.Login_UnknownError
+                                        // 云湖:显示具体错误消息(如"请输入正确的人机验证码")。
+                                        if let (_, description) = info, !description.isEmpty {
+                                            text = description
+                                        } else {
+                                            text = strongSelf.presentationData.strings.Login_UnknownError
+                                        }
                                         actions.append(TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.Common_OK, action: {}))
-                                        actions.append(TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Login_PhoneNumberHelp, action: { [weak controller] in
-                                            guard let strongSelf = self, let controller = controller else {
-                                                return
-                                            }
-                                            let formattedNumber = formatPhoneNumber(number)
-                                            let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "unknown"
-                                            let systemVersion = UIDevice.current.systemVersion
-                                            let locale = Locale.current.identifier
-                                            let carrier = CTCarrier()
-                                            let mnc = carrier.mobileNetworkCode ?? "none"
-                                            let errorString: String
-                                            if let (code, description) = info {
-                                                errorString = "\(code): \(description)"
-                                            } else {
-                                                errorString = "unknown"
-                                            }
-                                            
-                                            AuthorizationSequenceController.presentEmailComposeController(sharedContext: strongSelf.sharedContext, address: "recover@telegram.org", subject: strongSelf.presentationData.strings.Login_PhoneGenericEmailSubject(formattedNumber).string, body: strongSelf.presentationData.strings.Login_PhoneGenericEmailBody(formattedNumber, errorString, appVersion, systemVersion, locale, mnc).string, from: controller, presentationData: strongSelf.presentationData)
-                                        }))
                                     case .timeout:
                                         text = strongSelf.presentationData.strings.Login_NetworkError
                                         actions.append(TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Common_OK, action: {}))
@@ -312,14 +303,29 @@ public final class AuthorizationSequenceController: NavigationController, ASAuth
                                 controller.dismissConfirmation()
                             }
                         }))
+                        }
+                        // 云湖:获取人机验证图片并弹输入框,用户输入后 proceedWithCaptcha。
+                        // 未安装 YunhuCore 时直接 proceedWithCaptcha 走 MTProto。
+                        if yunhuCore() != nil, let controller = controller, let strongSelf = self {
+                            strongSelf.refreshYunhuCaptcha(controller: controller, proceed: proceedWithCaptcha)
+                        } else {
+                            proceedWithCaptcha("", "")
+                        }
                     }
                 })
+            }
+            // 云湖:邮箱登录入口。跳转到 TG 原生邮箱输入页,输入邮箱后弹密码框登录。
+            controller.switchToEmailLogin = { [weak self, weak controller] in
+                guard let strongSelf = self, let controller = controller else {
+                    return
+                }
+                strongSelf.pushYunhuEmailEntryController(from: controller)
             }
             controller.loginWithPasskey = { [weak self, weak controller] passkey, syncContacts in
                 guard let self else {
                     return
                 }
-                
+
                 self.actionDisposable.set((authorizeWithPasskey(
                     accountManager: self.sharedContext.accountManager,
                     account: self.account,
@@ -1434,20 +1440,8 @@ public final class AuthorizationSequenceController: NavigationController, ASAuth
     }
     
     public static func defaultCountryCode() -> Int32 {
-        let countryId = (Locale.current as NSLocale).object(forKey: .countryCode) as? String
-     
-        var countryCode: Int32 = 1
-        if let countryId = countryId {
-            let normalizedId = countryId.uppercased()
-            for (code, idAndName) in countryCodeToIdAndName {
-                if idAndName.0 == normalizedId {
-                    countryCode = Int32(code)
-                    break
-                }
-            }
-        }
-        
-        return countryCode
+        // 云湖仅支持中国大陆,强制 +86,忽略设备 locale。
+        return 86
     }
     
     public static func presentDidNotGetCodeUI(
@@ -1472,5 +1466,133 @@ public final class AuthorizationSequenceController: NavigationController, ASAuth
         emailBody.append("MNC: \(mnc)")
         
         AuthorizationSequenceController.presentEmailComposeController(sharedContext: sharedContext, address: "sms@telegram.org", subject: presentationData.strings.Login_EmailCodeSubject(formattedNumber).string, body: emailBody, from: controller, presentationData: presentationData)
+    }
+
+    // 云湖人机验证:present 一个 UIAlertController 显示 captcha base64 图片 + 输入框,
+    // 用户输入验证码后调 proceed(captchaCode, captchaId) 继续发码流程。
+    // 留空提交时调 onRefresh 刷新获取新 captcha 图。
+    // 用 UIAlertController,captcha 图片挂 textField.leftView。
+    // 云湖:跳转到 TG 原生邮箱输入页(AuthorizationSequenceEmailEntryController)。
+    // 输入邮箱后弹密码框,调 yunhuLoginWithEmail 登录。
+    fileprivate func pushYunhuEmailEntryController(from phoneController: AuthorizationSequencePhoneEntryController) {
+        let emailController = AuthorizationSequenceEmailEntryController(presentationData: self.presentationData, mode: .setup, back: { [weak self] in
+            guard let strongSelf = self else {
+                return
+            }
+            let countryCode = AuthorizationSequenceCountrySelectionController.defaultCountryCode()
+            let _ = strongSelf.engine.auth.setState(state: UnauthorizedAccountState(isTestingEnvironment: strongSelf.account.testingEnvironment, masterDatacenterId: strongSelf.account.masterDatacenterId, contents: .phoneEntry(countryCode: countryCode, number: ""))).startStandalone()
+        })
+        emailController.proceedWithEmail = { [weak self, weak emailController] email in
+            guard let strongSelf = self, let emailController = emailController else {
+                return
+            }
+            strongSelf.presentYunhuPasswordLogin(email: email, from: emailController)
+        }
+        self.pushViewController(emailController, animated: true)
+    }
+
+    // 云湖:邮箱登录-弹密码输入框,调 yunhuLoginWithEmail。
+    fileprivate func presentYunhuPasswordLogin(email: String, from controller: AuthorizationSequenceEmailEntryController) {
+        let alert = UIAlertController(title: "邮箱登录", message: email, preferredStyle: .alert)
+        alert.addTextField { tf in
+            tf.placeholder = "密码"
+            tf.isSecureTextEntry = true
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel, handler: { _ in
+        }))
+        alert.addAction(UIAlertAction(title: "登录", style: .default, handler: { [weak self, weak alert] _ in
+            guard let strongSelf = self, let alert = alert else { return }
+            let password = alert.textFields?[0].text ?? ""
+            guard !password.isEmpty else {
+                return
+            }
+            controller.inProgress = true
+            strongSelf.actionDisposable.set((authorizeYunhuWithEmail(accountManager: strongSelf.sharedContext.accountManager, account: strongSelf.account, email: email, password: password, syncContacts: false)
+            |> deliverOnMainQueue).startStrict(next: { [weak controller] _ in
+                guard let controller = controller else { return }
+                controller.inProgress = false
+            }, error: { [weak self, weak controller] error in
+                guard let strongSelf = self, let controller = controller else { return }
+                controller.inProgress = false
+                let text: String
+                switch error {
+                case .invalidCode:
+                    text = "邮箱或密码错误"
+                default:
+                    text = "登录失败,请重试"
+                }
+                controller.present(textAlertController(sharedContext: strongSelf.sharedContext, title: nil, text: text, actions: [TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+            }))
+        }))
+        controller.view.endEditing(true)
+        controller.present(alert, animated: true)
+    }
+
+    fileprivate func presentYunhuCaptchaInput(controller: AuthorizationSequencePhoneEntryController, captchaB64: String, captchaId: String, proceed: @escaping (String, String) -> Void, onRefresh: @escaping () -> Void) {
+        // 解析 base64 图片(data:image/png;base64,... 或纯 base64)。
+        let base64String: String
+        if let commaRange = captchaB64.range(of: ",") {
+            base64String = String(captchaB64[commaRange.upperBound...])
+        } else {
+            base64String = captchaB64
+        }
+
+        let alert = UIAlertController(title: "人机验证", message: "留空可刷新验证码", preferredStyle: .alert)
+        alert.addTextField { textField in
+            textField.placeholder = "输入图中验证码"
+            textField.keyboardType = .asciiCapable
+            textField.autocapitalizationType = .none
+            textField.autocorrectionType = .no
+            // captcha 图片挂 leftView。
+            if let imageData = Data(base64Encoded: base64String), let image = UIImage(data: imageData) {
+                let imageView = UIImageView(image: image)
+                imageView.contentMode = .scaleAspectFit
+                let displayHeight: CGFloat = 40
+                let displayWidth = min(140, image.size.width * (displayHeight / max(image.size.height, 1)))
+                imageView.frame = CGRect(x: 4, y: 0, width: displayWidth, height: displayHeight)
+                let container = UIView(frame: CGRect(x: 0, y: 0, width: displayWidth + 8, height: displayHeight))
+                imageView.center = CGPoint(x: container.frame.width / 2, y: container.frame.height / 2)
+                container.addSubview(imageView)
+                textField.leftView = container
+                textField.leftViewMode = .always
+            }
+        }
+        // 取消(左) + 确定(蓝,右)同一行。
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel, handler: { _ in
+            controller.inProgress = false
+        }))
+        alert.addAction(UIAlertAction(title: "确定", style: .default, handler: { [weak alert] _ in
+            let code = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespaces)
+            if code.isEmpty {
+                alert?.dismiss(animated: true) {
+                    onRefresh()
+                }
+            } else {
+                proceed(code, captchaId)
+            }
+        }))
+
+        controller.view.endEditing(true)
+        controller.present(alert, animated: true)
+    }
+
+    // 云湖:获取 captcha 并弹输入框。封装为方法支持留空刷新重入。
+    fileprivate func refreshYunhuCaptcha(controller: AuthorizationSequencePhoneEntryController, proceed: @escaping (String, String) -> Void) {
+        let _ = (yunhuGetCaptcha() |> deliverOnMainQueue).start(next: { [weak self] captcha in
+            guard let strongSelf = self else {
+                return
+            }
+            strongSelf.presentYunhuCaptchaInput(controller: controller, captchaB64: captcha.b64s, captchaId: captcha.id, proceed: proceed, onRefresh: { [weak strongSelf] in
+                strongSelf?.refreshYunhuCaptcha(controller: controller, proceed: proceed)
+            })
+        }, error: { [weak self, weak controller] _ in
+            guard let strongSelf = self, let controller = controller else {
+                return
+            }
+            controller.inProgress = false
+            (controller.navigationController as? NavigationController)?.presentOverlay(controller: textAlertController(sharedContext: strongSelf.sharedContext, title: nil, text: strongSelf.presentationData.strings.Login_NetworkError, actions: [TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Common_OK, action: {})]), inGlobal: true, blockInteraction: true)
+        })
     }
 }

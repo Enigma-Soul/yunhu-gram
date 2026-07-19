@@ -2,6 +2,7 @@ import UIKit
 import SwiftSignalKit
 import Display
 import TelegramCore
+import YunhuCore
 import UserNotifications
 import Intents
 import Postbox
@@ -324,6 +325,15 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         precondition(!testIsLaunched)
         testIsLaunched = true
+        YunhuLog.log("[yunhu] AppDelegate didFinishLaunching start")
+
+        // 云湖后端注入:用 UserDefaults 持久化会话,app 重启后恢复 token。
+        // Authorization.swift 的 authorizeWithCode 通过 yunhuCore() 取用。
+        if yunhuCore() == nil {
+            let store = YunhuUserDefaultsSessionStore()
+            installYunhuCore(YunhuCore(store: store))
+        }
+        YunhuLog.log("[yunhu] YunhuCore installed, hasToken=\(yunhuCore()?.httpClient.hasToken ?? false)")
         
         let _ = voipTokenPromise.get().start(next: { token in
             self.voipDeviceToken.set(.single(token))
@@ -530,6 +540,21 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let baseAppBundleId = Bundle.main.bundleIdentifier!
         let appGroupName = "group.\(baseAppBundleId)"
         let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        YunhuLog.log("[yunhu] appGroup=\(appGroupName) url=\(maybeAppGroupUrl?.path ?? "nil")")
+
+        // 云湖:yunhuCore 无 token(未登录)时,清掉残留的 postbox 数据(telegram-data),
+        // 强制回到未登录状态。LiveContainer 卸载内嵌 app 删不掉 app group 里的 postbox,
+        // 不清的话会跳过登录直接进 Chat 页面(但 yunhuCore 无 token,所有请求失败)。
+        if let appGroupUrl = maybeAppGroupUrl {
+            let hasToken = yunhuCore()?.httpClient.hasToken ?? false
+            if !hasToken {
+                let rootPath = rootPathForBasePath(appGroupUrl.path)
+                if FileManager.default.fileExists(atPath: rootPath) {
+                    YunhuLog.log("[yunhu] no token, clearing stale postbox at \(rootPath)")
+                    try? FileManager.default.removeItem(atPath: rootPath)
+                }
+            }
+        }
         
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig

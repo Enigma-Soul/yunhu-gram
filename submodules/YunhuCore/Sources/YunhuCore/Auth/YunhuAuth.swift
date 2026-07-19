@@ -128,8 +128,8 @@ public final class YunhuAuth {
         self.httpClient.setToken(saved.token)
         return self.fetchUserInfo()
         |> map { info -> YunhuSession in
-            // 用服务端返回的最新 userId 校正本地会话。
-            let updated = YunhuSession(userId: info.userId, token: saved.token, deviceId: saved.deviceId, platform: saved.platform)
+            // 用服务端返回的最新 userId/name 校正本地会话。
+            let updated = YunhuSession(userId: info.userId, token: saved.token, deviceId: saved.deviceId, platform: saved.platform, name: info.name)
             let _ = self.sessionAtomic.swap(updated)
             self.store.saveSession(updated)
             return updated
@@ -167,7 +167,7 @@ public final class YunhuAuth {
             responseType: Yh_UserInfo.self
         )
         |> mapThrowing { info -> YunhuUserInfoSnapshot in
-            guard info.status.code == 0 else {
+            guard info.status.code == 1 else {
                 throw YunhuError.apiStatus(code: Int(info.status.code), msg: info.status.msg)
             }
             return YunhuUserInfoSnapshot(
@@ -185,12 +185,24 @@ public final class YunhuAuth {
     /// 登录拿到 token 后:注入 token -> 取 userId -> 组装并持久化会话。
     private func completeLogin(token: String, deviceId: String, platform: YunhuPlatform) -> Signal<YunhuSession, YunhuError> {
         self.httpClient.setToken(token)
+        // 容错:token 已拿到即视为登录成功。fetchUserInfo 失败(如 protobuf 解析、
+        // status 码差异)不阻断登录,用占位 userId/name,后续可补拉。
         return self.fetchUserInfo()
         |> map { info -> YunhuSession in
-            let session = YunhuSession(userId: info.userId, token: token, deviceId: deviceId, platform: platform)
+            let session = YunhuSession(userId: info.userId, token: token, deviceId: deviceId, platform: platform, name: info.name)
             let _ = self.sessionAtomic.swap(session)
             self.store.saveSession(session)
             return session
+        }
+        |> `catch` { _ -> Signal<YunhuSession, YunhuError> in
+            // fetchUserInfo 失败:用 token 派生占位 userId(token 前 8 位 hash)。
+            // 登录本身已成功,不应因 user/info 拉取失败而报错。
+            // 截断到 56 位:宿主侧 PeerId.Id 要求 rawValue & 0x00FFFFFFFFFFFFFF。
+            let placeholderUserId = String(UInt64(Int64(token.hashValue)) & 0x00FFFFFFFFFFFFFF)
+            let session = YunhuSession(userId: placeholderUserId, token: token, deviceId: deviceId, platform: platform, name: "")
+            let _ = self.sessionAtomic.swap(session)
+            self.store.saveSession(session)
+            return .single(session)
         }
     }
 }

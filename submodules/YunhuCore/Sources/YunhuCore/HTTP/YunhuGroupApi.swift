@@ -16,7 +16,7 @@ public final class YunhuGroupApi {
         request.groupID = groupId
         return self.httpClient.protobuf(path: "/v1/group/info", request: request, responseType: Yh_GroupInfoResponse.self)
         |> mapThrowing { response in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
             return response
@@ -34,7 +34,7 @@ public final class YunhuGroupApi {
         request.keywords = keywords
         return self.httpClient.protobuf(path: "/v1/group/list-member", request: request, responseType: Yh_ListMemberResponse.self)
         |> mapThrowing { response in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
             return response
@@ -49,7 +49,7 @@ public final class YunhuGroupApi {
         request.avatarURL = avatarURL
         return self.httpClient.protobuf(path: "/v1/group/create-group", request: request, responseType: Yh_CreateGroupResponse.self)
         |> mapThrowing { response -> String in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
             return response.groupID
@@ -74,7 +74,7 @@ public final class YunhuGroupApi {
         request.groupID = groupId
         return self.httpClient.protobuf(path: "/v1/group/bot-list", request: request, responseType: Yh_BotListResponse.self)
         |> mapThrowing { response in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
             return response

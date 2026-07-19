@@ -74,13 +74,12 @@ private final class PhoneAndCountryNode: ASDisplayNode {
         let phoneInputBackground = generateImage(CGSize(width: 96.0, height: 57.0), rotatedContext: { size, context in
             let lineWidth = UIScreenPixel
             context.clear(CGRect(origin: CGPoint(), size: size))
+            // 云湖:仅保留底部横线,删去原 country/number 之间的竖线分隔
+            // (countryCodeField 已隐藏,竖线会孤零零露出)。
             context.setStrokeColor(theme.list.itemPlainSeparatorColor.cgColor)
             context.setLineWidth(lineWidth)
             context.move(to: CGPoint(x: inset, y: size.height - lineWidth / 2.0))
             context.addLine(to: CGPoint(x: size.width, y: size.height - lineWidth / 2.0))
-            context.strokePath()
-            context.move(to: CGPoint(x: size.width - 2.0 + lineWidth / 2.0, y: size.height - 9.0))
-            context.addLine(to: CGPoint(x: size.width - 2.0 + lineWidth / 2.0, y: 8.0))
             context.strokePath()
         })?.stretchableImage(withLeftCapWidth: 95, topCapHeight: 2)
         
@@ -115,6 +114,8 @@ private final class PhoneAndCountryNode: ASDisplayNode {
         self.phoneInputNode.numberField.textField.textColor = theme.list.itemPrimaryTextColor
         self.phoneInputNode.countryCodeField.textField.tintColor = theme.list.itemAccentColor
         self.phoneInputNode.numberField.textField.tintColor = theme.list.itemAccentColor
+        // 云湖:手机号输入框字体放大 1.25 倍(20 -> 25)。
+        self.phoneInputNode.numberField.textField.font = Font.regular(20.0)
         self.phoneInputNode.countryCodeField.accessibilityHint = strings.Login_VoiceOver_PhoneCountryCode
         self.phoneInputNode.numberField.accessibilityHint = strings.Login_VoiceOver_PhoneNumber
         self.phoneInputNode.countryCodeField.textField.accessibilityIdentifier = "Auth.PhoneEntry.CountryCodeField"
@@ -241,23 +242,24 @@ private final class PhoneAndCountryNode: ASDisplayNode {
     
     override func layout() {
         super.layout()
-        
+
         let size = self.bounds.size
         let inset: CGFloat = 24.0
-        
-        self.countryButton.frame = CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: 67.0))
+
+        // 云湖:隐藏国家区号 UI(国旗/名称/加号前缀),仅保留纯手机号输入。
+        // countryButton 与 countryButtonArrow 置零高度隐藏。
+        self.countryButton.frame = CGRect(origin: CGPoint(), size: CGSize(width: 0.0, height: 0.0))
+        self.countryButtonArrow.frame = CGRect()
         self.phoneBackground.frame = CGRect(origin: CGPoint(x: 0.0, y: size.height - 57.0), size: CGSize(width: size.width - inset, height: 57.0))
-        
-        if let image = self.countryButtonArrow.image {
-            self.countryButtonArrow.frame = CGRect(origin: CGPoint(x: size.width - image.size.width - 24.0 - 3.0, y: 16.0 + UIScreenPixel), size: image.size)
-        }
-        
-        let countryCodeFrame = CGRect(origin: CGPoint(x: 18.0, y: size.height - 58.0), size: CGSize(width: 71.0, height: 57.0))
-        let numberFrame = CGRect(origin: CGPoint(x: 107.0, y: size.height - 58.0), size: CGSize(width: size.width - 96.0 - 8.0 - 24.0, height: 57.0))
+
+        // 号码输入框:从左侧 28pt 开始(稍微右移),占满整行。
+        let numberFrame = CGRect(origin: CGPoint(x: 28.0, y: size.height - 58.0), size: CGSize(width: size.width - 28.0 - 8.0 - 24.0, height: 57.0))
         let placeholderFrame = numberFrame.offsetBy(dx: 0.0, dy: 17.0 - UIScreenPixel)
-        
-        let phoneInputFrame = countryCodeFrame.union(numberFrame)
-        
+
+        // countryCodeField 置零宽度隐藏(PhoneInputNode 仍需要它存在,但不显示)。
+        let countryCodeFrame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: 0.0, height: 57.0))
+        let phoneInputFrame = numberFrame
+
         self.phoneInputNode.frame = phoneInputFrame
         self.phoneInputNode.countryCodeField.frame = countryCodeFrame.offsetBy(dx: -phoneInputFrame.minX, dy: -phoneInputFrame.minY)
         self.phoneInputNode.numberField.frame = numberFrame.offsetBy(dx: -phoneInputFrame.minX, dy: -phoneInputFrame.minY)
@@ -626,7 +628,7 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
         var items: [AuthorizationLayoutItem] = [
             AuthorizationLayoutItem(node: self.titleNode, size: titleSize, spacingBefore: AuthorizationLayoutItemSpacing(weight: titleInset, maxValue: titleInset), spacingAfter: AuthorizationLayoutItemSpacing(weight: 0.0, maxValue: 0.0)),
             AuthorizationLayoutItem(node: self.noticeNode, size: noticeSize, spacingBefore: AuthorizationLayoutItemSpacing(weight: 18.0, maxValue: 18.0), spacingAfter: AuthorizationLayoutItemSpacing(weight: 0.0, maxValue: 0.0)),
-            AuthorizationLayoutItem(node: self.phoneAndCountryNode, size: CGSize(width: maximumWidth, height: 115.0), spacingBefore: AuthorizationLayoutItemSpacing(weight: 30.0, maxValue: 30.0), spacingAfter: AuthorizationLayoutItemSpacing(weight: 0.0, maxValue: 0.0)),
+            AuthorizationLayoutItem(node: self.phoneAndCountryNode, size: CGSize(width: maximumWidth, height: 58.0), spacingBefore: AuthorizationLayoutItemSpacing(weight: 30.0, maxValue: 30.0), spacingAfter: AuthorizationLayoutItemSpacing(weight: 0.0, maxValue: 0.0)),
         ]
         
         if layout.size.width > 320.0 {

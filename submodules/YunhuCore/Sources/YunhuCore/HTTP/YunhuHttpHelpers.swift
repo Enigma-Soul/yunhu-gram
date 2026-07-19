@@ -9,7 +9,7 @@ extension YunhuHttpClient {
     public func checkStatusResponse(path: String, request: Message) -> Signal<Void, YunhuError> {
         return self.protobuf(path: path, request: request, responseType: Yh_StatusResponse.self)
         |> mapThrowing { response -> Void in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
         }

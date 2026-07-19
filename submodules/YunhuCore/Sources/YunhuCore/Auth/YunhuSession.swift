@@ -2,18 +2,20 @@ import Foundation
 import SwiftSignalKit
 
 /// 云湖登录会话。一个实例对应一个已登录账号。
-/// token 由登录接口返回;userId 通过登录后 `GET /v1/user/info` 获取(登录响应仅含 token)。
+/// token 由登录接口返回;userId/name 通过登录后 `GET /v1/user/info` 获取(登录响应仅含 token)。
 public struct YunhuSession: Codable, Equatable {
     public let userId: String
     public let token: String
     public let deviceId: String
     public let platform: YunhuPlatform
+    public let name: String
 
-    public init(userId: String, token: String, deviceId: String, platform: YunhuPlatform) {
+    public init(userId: String, token: String, deviceId: String, platform: YunhuPlatform, name: String = "") {
         self.userId = userId
         self.token = token
         self.deviceId = deviceId
         self.platform = platform
+        self.name = name
     }
 }
 
@@ -41,6 +43,36 @@ public final class YunhuMemorySessionStore: YunhuSessionStore {
 
     public func clearSession() {
         let _ = self.atomic.swap(nil)
+    }
+}
+
+/// UserDefaults 持久化版会话存储。
+/// LiveContainer 下 UserDefaults 跨重启保留,app 重启后能恢复 token。
+/// key 为 "yunhu_session",存 JSON 编码的 YunhuSession。
+public final class YunhuUserDefaultsSessionStore: YunhuSessionStore {
+    private let defaults: UserDefaults
+    private let key: String
+
+    public init(defaults: UserDefaults = .standard, key: String = "yunhu_session") {
+        self.defaults = defaults
+        self.key = key
+    }
+
+    public func loadSession() -> YunhuSession? {
+        guard let data = defaults.data(forKey: key) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(YunhuSession.self, from: data)
+    }
+
+    public func saveSession(_ session: YunhuSession) {
+        if let data = try? JSONEncoder().encode(session) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    public func clearSession() {
+        defaults.removeObject(forKey: key)
     }
 }
 

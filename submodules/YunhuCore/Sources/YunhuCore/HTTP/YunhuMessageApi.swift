@@ -60,7 +60,7 @@ public final class YunhuMessageApi {
         request.chatID = chatId
         return self.httpClient.protobuf(path: "/v1/msg/list-message", request: request, responseType: Yh_ListMsgResponse.self)
         |> mapThrowing { response in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
             return response
@@ -75,7 +75,7 @@ public final class YunhuMessageApi {
         request.chatID = chatId
         return self.httpClient.protobuf(path: "/v1/msg/list-message-by-seq", request: request, responseType: Yh_ListMsgResponse.self)
         |> mapThrowing { response in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
             return response
@@ -92,7 +92,7 @@ public final class YunhuMessageApi {
         request.msgID = msgId
         return self.httpClient.protobuf(path: "/v1/msg/list-message-by-mid-seq", request: request, responseType: Yh_ListMsgResponse.self)
         |> mapThrowing { response in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
             return response

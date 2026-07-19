@@ -19,7 +19,7 @@ public final class YunhuConversationApi {
         request.md5 = md5
         return self.httpClient.protobuf(path: "/v1/conversation/list", request: request, responseType: Yh_ConversationListResponse.self)
         |> mapThrowing { response in
-            if response.status.code != 0 {
+            if response.status.code != 1 {
                 throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
             }
             return response

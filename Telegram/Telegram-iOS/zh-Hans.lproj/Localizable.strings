@@ -15042,7 +15042,7 @@ Issue: %7$@
 Error: %8$@";
 
 "Login.PhoneTitle" = "Your Phone";
-"Login.PhonePlaceholder" = "Your phone number";
+"Login.PhonePlaceholder" = "000 0000 0000";
 "Login.CountryCode" = "Country Code";
 "Login.InvalidCountryCode" = "Invalid Country Code";
 

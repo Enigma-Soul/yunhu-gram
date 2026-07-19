@@ -56,6 +56,7 @@ public final class AuthorizationSequencePhoneEntryController: ViewController, MF
     }
     public var loginWithNumber: ((String, Bool) -> Void)?
     public var loginWithPasskey: ((AuthorizationPasskeyData, Bool) -> Void)?
+    public var switchToEmailLogin: (() -> Void)?
     var accountUpdated: ((UnauthorizedAccount) -> Void)?
     
     weak var confirmationController: PhoneConfirmationController?
@@ -92,6 +93,9 @@ public final class AuthorizationSequencePhoneEntryController: ViewController, MF
         
         if !otherAccountPhoneNumbers.1.isEmpty {
             self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "___close", style: .plain, target: self, action: #selector(self.cancelPressed))
+        } else {
+            // 云湖:左上角加"邮箱登录"入口。
+            self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "邮箱登录", style: .plain, target: self, action: #selector(self.emailLoginPressed))
         }
         
         if let countriesConfiguration {
@@ -109,6 +113,11 @@ public final class AuthorizationSequencePhoneEntryController: ViewController, MF
     
     @objc private func cancelPressed() {
         self.back()
+    }
+
+    // 云湖:跳转邮箱登录界面。
+    @objc private func emailLoginPressed() {
+        self.switchToEmailLogin?()
     }
     
     func updateNavigationItems() {
@@ -386,6 +395,14 @@ public final class AuthorizationSequencePhoneEntryController: ViewController, MF
             return
         }
         let (_, _, number) = self.controllerNode.codeAndNumber
+        // 云湖:校验手机号长度(中国大陆 11 位纯数字)。
+        let digits = number.filter { $0.isNumber }
+        if digits.count != 11 {
+            self.hapticFeedback.error()
+            self.controllerNode.animateError()
+            self.present(textAlertController(sharedContext: self.sharedContext, title: nil, text: "请输入 11 位手机号", actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+            return
+        }
         if !number.isEmpty {
             let logInNumber = cleanPhoneNumber(self.controllerNode.currentNumber, removePlus: true)
             var existing: (String, AccountRecordId)?
@@ -406,27 +423,8 @@ public final class AuthorizationSequencePhoneEntryController: ViewController, MF
                 actions.append(TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {}))
                 self.present(textAlertController(sharedContext: self.sharedContext, title: nil, text: self.presentationData.strings.Login_PhoneNumberAlreadyAuthorized, actions: actions), in: .window(.root))
             } else {
-                if let validLayout = self.validLayout, validLayout.size.width > 320.0 {
-                    let (code, formattedNumber) = self.controllerNode.formattedCodeAndNumber
-
-                    let confirmationController = PhoneConfirmationController(theme: self.presentationData.theme, strings: self.presentationData.strings, code: code, number: formattedNumber, sourceController: self)
-                    confirmationController.proceed = { [weak self] in
-                        if let strongSelf = self {
-                            strongSelf.loginWithNumber?(strongSelf.controllerNode.currentNumber, strongSelf.controllerNode.syncContacts)
-                        }
-                    }
-                    (self.navigationController as? NavigationController)?.presentOverlay(controller: confirmationController, inGlobal: true, blockInteraction: true)
-                    self.confirmationController = confirmationController
-                } else {
-                    var actions: [TextAlertAction] = []
-                    actions.append(TextAlertAction(type: .genericAction, title: self.presentationData.strings.Login_Edit, action: {}))
-                    actions.append(TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Login_Yes, action: { [weak self] in
-                        if let strongSelf = self {
-                            strongSelf.loginWithNumber?(strongSelf.controllerNode.currentNumber, strongSelf.controllerNode.syncContacts)
-                        }
-                    }))
-                    self.present(textAlertController(sharedContext: self.sharedContext, title: logInNumber, text: self.presentationData.strings.Login_PhoneNumberConfirmation, actions: actions), in: .window(.root))
-                }
+                // 云湖:删掉"确认手机号"环节,直接调 loginWithNumber。
+                self.loginWithNumber?(self.controllerNode.currentNumber, self.controllerNode.syncContacts)
             }
         } else {
             self.hapticFeedback.error()
