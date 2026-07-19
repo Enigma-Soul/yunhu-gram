@@ -4,6 +4,7 @@ import TelegramApi
 import SwiftSignalKit
 import MtProtoKit
 import NetworkLogging
+import YunhuCore
 
 #if os(iOS)
     import CloudData
@@ -688,6 +689,11 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
                     }
                 }
             }
+            // 云湖:已安装 YunhuCore 时,绕过 MTProto 连接状态,直接标记为 online。
+            // 否则 UI 永远显示 "Connecting"(MTProto 连不上 datacenter)。
+            if yunhuCore() != nil {
+                network.mockConnectionStatus = .online(proxyAddress: nil)
+            }
             subscriber.putNext(network)
             subscriber.putCompletion()
         }
@@ -830,6 +836,10 @@ public final class Network: NSObject, MTRequestMessageServiceDelegate {
     
     private let _connectionStatus: Promise<ConnectionStatus>
     public var connectionStatus: Signal<ConnectionStatus, NoError> {
+        // 云湖:已安装时强制返回 online,绕过 MTProto 连接状态(否则 UI 永远显示 Connecting)。
+        if yunhuCore() != nil {
+            return .single(.online(proxyAddress: nil)) |> distinctUntilChanged
+        }
         return self._connectionStatus.get() |> distinctUntilChanged
     }
     
@@ -1084,6 +1094,21 @@ public final class Network: NSObject, MTRequestMessageServiceDelegate {
     }
     
     public func requestWithAdditionalInfo<T>(_ data: (FunctionDescription, Buffer, DeserializeFunctionResponse<T>), info: NetworkRequestAdditionalInfo, tag: NetworkRequestDependencyTag? = nil, automaticFloodWait: Bool = true, onFloodWaitError: ((String) -> Void)? = nil) -> Signal<NetworkRequestResult<T>, MTRpcError> {
+        // 云湖单路径:同 request,命中走云湖,未命中快速失败。
+        if yunhuCore() != nil {
+            if let signal = interceptWithYunhu(data) {
+                return signal
+                |> map { value -> NetworkRequestResult<T> in
+                    return .result(value)
+                }
+                |> mapError { error -> MTRpcError in
+                    return error
+                }
+            }
+            let name = data.0.name
+            YunhuLog.fault("MTProto(WithAdditionalInfo) called (would crash): \(name)")
+            return .fail(MTRpcError(errorCode: 500, errorDescription: "YUNHU_MTPROTO_NOT_SUPPORTED: \(name)"))
+        }
         let requestService = self.requestService
         return Signal { subscriber in
             let request = MTRequest()
@@ -1156,6 +1181,16 @@ public final class Network: NSObject, MTRequestMessageServiceDelegate {
     }
     
     public func request<T>(_ data: (FunctionDescription, Buffer, DeserializeFunctionResponse<T>), tag: NetworkRequestDependencyTag? = nil, automaticFloodWait: Bool = true, onFloodWaitError: ((String) -> Void)? = nil) -> Signal<T, MTRpcError> {
+        // 云湖单路径:已安装 YunhuCore 时,命中走云湖,未命中记 would crash 并快速失败,
+        // 不回退 MTProto(避免双路径状态混乱)。
+        if yunhuCore() != nil {
+            if let signal = interceptWithYunhu(data) {
+                return signal
+            }
+            let name = data.0.name
+            YunhuLog.fault("MTProto called (would crash): \(name)")
+            return .fail(MTRpcError(errorCode: 500, errorDescription: "YUNHU_MTPROTO_NOT_SUPPORTED: \(name)"))
+        }
         let requestService = self.requestService
         return Signal { subscriber in
             let request = MTRequest()
@@ -1238,14 +1273,23 @@ public final class Network: NSObject, MTRequestMessageServiceDelegate {
 }
 
 public func retryRequest<T>(signal: Signal<T, MTRpcError>) -> Signal<T, NoError> {
+    // 云湖:YUNHU_MTPROTO_NOT_SUPPORTED 错误不重试(云湖未覆盖的 API,重试只会刷屏卡死)。
     return signal
-    |> retry(0.2, maxDelay: 5.0, onQueue: Queue.concurrentDefaultQueue())
+    |> retry(retryOnError: { error in
+        return !error.errorDescription.hasPrefix("YUNHU_MTPROTO_NOT_SUPPORTED")
+    }, delayIncrement: 0.2, maxDelay: 5.0, maxRetries: nil, onQueue: Queue.concurrentDefaultQueue())
+    |> `catch` { _ in
+        return .complete()
+    }
 }
 
 public func retryRequestIfNotFrozen<T>(signal: Signal<T, MTRpcError>) -> Signal<T?, NoError> {
     return signal
     |> retry(retryOnError: { error in
         if error.errorDescription == "FROZEN_METHOD_INVALID" {
+            return false
+        }
+        if error.errorDescription.hasPrefix("YUNHU_MTPROTO_NOT_SUPPORTED") {
             return false
         }
         return true

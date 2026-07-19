@@ -3,6 +3,7 @@ import Postbox
 import SwiftSignalKit
 import TelegramApi
 import MtProtoKit
+import YunhuCore
 
 
 public enum AuthorizationCodeRequestError {
@@ -141,7 +142,21 @@ func sendFirebaseAuthorizationCode(network: Network, phoneNumber: String, apiId:
     }
 }
 
-public func sendAuthorizationCode(accountManager: AccountManager<TelegramAccountManagerTypes>, account: UnauthorizedAccount, phoneNumber: String, apiId: Int32, apiHash: String, pushNotificationConfiguration: AuthorizationCodePushNotificationConfiguration?, firebaseSecretStream: Signal<[String: String], NoError>, syncContacts: Bool, disableAuthTokens: Bool = false, forcedPasswordSetupNotice: @escaping (Int32) -> (NoticeEntryKey, CodableEntry)?) -> Signal<SendAuthorizationCodeResult, AuthorizationCodeRequestError> {
+public func sendAuthorizationCode(accountManager: AccountManager<TelegramAccountManagerTypes>, account: UnauthorizedAccount, phoneNumber: String, apiId: Int32, apiHash: String, pushNotificationConfiguration: AuthorizationCodePushNotificationConfiguration?, firebaseSecretStream: Signal<[String: String], NoError>, syncContacts: Bool, disableAuthTokens: Bool = false, forcedPasswordSetupNotice: @escaping (Int32) -> (NoticeEntryKey, CodableEntry)?, yunhuCaptcha: (code: String, id: String)? = nil) -> Signal<SendAuthorizationCodeResult, AuthorizationCodeRequestError> {
+    // 云湖发码:已安装 YunhuCore 且传入 captcha 时,调云湖 getSmsCode 发短信,
+    // 成功后设置 confirmationCodeEntry 状态(hash 占位),返回 .sentCode(account)。
+    // 跳过 MTProto 的 datacenter migrate/password 逻辑。captcha 由 phone 页 UI 获取传入。
+    if let yunhuCore = yunhuCore(), let captcha = yunhuCaptcha {
+        return yunhuSendSmsCode(yunhuCore: yunhuCore, mobile: phoneNumber, captchaCode: captcha.code, captchaId: captcha.id)
+        |> mapToSignal { _ -> Signal<SendAuthorizationCodeResult, AuthorizationCodeRequestError> in
+            return account.postbox.transaction { transaction -> SendAuthorizationCodeResult in
+                let parsedType: SentAuthorizationCodeType = .sms(length: 6)
+                transaction.setState(UnauthorizedAccountState(isTestingEnvironment: account.testingEnvironment, masterDatacenterId: account.masterDatacenterId, contents: .confirmationCodeEntry(number: phoneNumber, type: parsedType, hash: yunhuPhoneCodeHashPlaceholder, timeout: 60, nextType: nil, syncContacts: syncContacts, previousCodeEntry: nil, usePrevious: false)))
+                return .sentCode(account)
+            }
+            |> castError(AuthorizationCodeRequestError.self)
+        }
+    }
     var cloudValue: [Data] = []
     if let list = NSUbiquitousKeyValueStore.default.object(forKey: "T_SLTokens") as? [String] {
         cloudValue = list.compactMap { string -> Data? in
@@ -1039,46 +1054,58 @@ public func authorizeWithCode(accountManager: AccountManager<TelegramAccountMana
                             }
                     }
                  
-                    return account.network.request(Api.functions.auth.signIn(flags: flags, phoneNumber: number, phoneCodeHash: hash, phoneCode: phoneCode, emailVerification: emailVerification), automaticFloodWait: false)
-                    |> map { authorization in
-                        return .authorization(authorization)
-                    }
-                    |> `catch` { error -> Signal<AuthorizationCodeResult, AuthorizationCodeVerificationError> in
-                        switch (error.errorCode, error.errorDescription ?? "") {
-                            case (401, "SESSION_PASSWORD_NEEDED"):
-                                return account.network.request(Api.functions.account.getPassword(), automaticFloodWait: false)
-                                |> mapError { error -> AuthorizationCodeVerificationError in
-                                    if error.errorDescription.hasPrefix("FLOOD_WAIT") {
-                                        return .limitExceeded
+                    // 云湖登录:替换 MTProto auth.signIn。yunhuCore 已装走云湖,否则走原 MTProto。
+                    // 云湖分支错误已在 yunhuLoginWithCode 内映射为 AuthorizationCodeVerificationError。
+                    let codeSignal: Signal<AuthorizationCodeResult, AuthorizationCodeVerificationError>
+                    if let yunhuCore = yunhuCore() {
+                        let deviceId = yunhuDeviceId(basePath: account.basePath)
+                        codeSignal = yunhuLoginWithCode(yunhuCore: yunhuCore, mobile: number, code: phoneCode ?? "", deviceId: deviceId)
+                        |> map { authorization in
+                            return .authorization(authorization)
+                        }
+                    } else {
+                        codeSignal = account.network.request(Api.functions.auth.signIn(flags: flags, phoneNumber: number, phoneCodeHash: hash, phoneCode: phoneCode, emailVerification: emailVerification), automaticFloodWait: false)
+                        |> map { authorization in
+                            return .authorization(authorization)
+                        }
+                        |> `catch` { error -> Signal<AuthorizationCodeResult, AuthorizationCodeVerificationError> in
+                            switch (error.errorCode, error.errorDescription ?? "") {
+                                case (401, "SESSION_PASSWORD_NEEDED"):
+                                    return account.network.request(Api.functions.account.getPassword(), automaticFloodWait: false)
+                                    |> mapError { error -> AuthorizationCodeVerificationError in
+                                        if error.errorDescription.hasPrefix("FLOOD_WAIT") {
+                                            return .limitExceeded
+                                        } else {
+                                            return .generic
+                                        }
+                                    }
+                                    |> mapToSignal { result -> Signal<AuthorizationCodeResult, AuthorizationCodeVerificationError> in
+                                        switch result {
+                                            case let .password(passwordData):
+                                                let hint = passwordData.hint
+                                                return .single(.password(hint: hint ?? ""))
+                                        }
+                                    }
+                                case let (_, errorDescription):
+                                    if errorDescription.hasPrefix("FLOOD_WAIT") {
+                                        return .fail(.limitExceeded)
+                                    } else if errorDescription == "PHONE_CODE_INVALID" || errorDescription == "EMAIL_CODE_INVALID" {
+                                        return .fail(.invalidCode)
+                                    } else if errorDescription == "CODE_HASH_EXPIRED" || errorDescription == "PHONE_CODE_EXPIRED" {
+                                        return .fail(.codeExpired)
+                                    } else if errorDescription == "PHONE_NUMBER_UNOCCUPIED" {
+                                        return .single(.signUp)
+                                    } else if errorDescription == "EMAIL_TOKEN_INVALID" {
+                                        return .fail(.invalidEmailToken)
+                                    } else if errorDescription == "EMAIL_ADDRESS_INVALID" {
+                                        return .fail(.invalidEmailAddress)
                                     } else {
-                                        return .generic
+                                        return .fail(.generic)
                                     }
-                                }
-                                |> mapToSignal { result -> Signal<AuthorizationCodeResult, AuthorizationCodeVerificationError> in
-                                    switch result {
-                                        case let .password(passwordData):
-                                            let hint = passwordData.hint
-                                            return .single(.password(hint: hint ?? ""))
-                                    }
-                                }
-                            case let (_, errorDescription):
-                                if errorDescription.hasPrefix("FLOOD_WAIT") {
-                                    return .fail(.limitExceeded)
-                                } else if errorDescription == "PHONE_CODE_INVALID" || errorDescription == "EMAIL_CODE_INVALID" {
-                                    return .fail(.invalidCode)
-                                } else if errorDescription == "CODE_HASH_EXPIRED" || errorDescription == "PHONE_CODE_EXPIRED" {
-                                    return .fail(.codeExpired)
-                                } else if errorDescription == "PHONE_NUMBER_UNOCCUPIED" {
-                                    return .single(.signUp)
-                                } else if errorDescription == "EMAIL_TOKEN_INVALID" {
-                                    return .fail(.invalidEmailToken)
-                                } else if errorDescription == "EMAIL_ADDRESS_INVALID" {
-                                    return .fail(.invalidEmailAddress)
-                                } else {
-                                    return .fail(.generic)
-                                }
+                            }
                         }
                     }
+                    return codeSignal
                     |> mapToSignal { result -> Signal<AuthorizeWithCodeResult, AuthorizationCodeVerificationError> in
                         return account.postbox.transaction { transaction -> Signal<AuthorizeWithCodeResult, NoError> in
                             switch result {
@@ -1102,6 +1129,15 @@ public func authorizeWithCode(accountManager: AccountManager<TelegramAccountMana
                                         }
                                         let state = AuthorizedAccountState(isTestingEnvironment: account.testingEnvironment, masterDatacenterId: account.masterDatacenterId, peerId: user.id, state: nil, invalidatedChannels: [])
                                         initializedAppSettingsAfterLogin(transaction: transaction, appVersion: account.networkArguments.appVersion, syncContacts: syncContacts)
+                                        // 云湖路径没有 MTProto updates,不会像 Telegram 那样由后续 update
+                                        // 把 self peer 写入 postbox。这里显式存入,避免 Account 创建后
+                                        // stateManager/viewTracker 查不到 self peer 而崩溃。
+                                        if yunhuCore() != nil {
+                                            transaction.updatePeersInternal([user], update: { _, peer -> Peer? in
+                                                return peer
+                                            })
+                                            YunhuLog.log("authorizeWithCode: set AuthorizedAccountState peerId=\(user.id)")
+                                        }
                                         transaction.setState(state)
                                         if let otherwiseReloginDays = otherwiseReloginDays, let value = forcedPasswordSetupNotice(otherwiseReloginDays) {
                                             transaction.setNoticeEntry(key: value.0, value: value.1)
@@ -1137,6 +1173,41 @@ public func beginSignUp(account: UnauthorizedAccount, data: AuthorizationSignUpD
         transaction.setState(UnauthorizedAccountState(isTestingEnvironment: account.testingEnvironment, masterDatacenterId: account.masterDatacenterId, contents: .signUp(number: data.number, codeHash: data.codeHash, firstName: "", lastName: "", termsOfService: data.termsOfService, syncContacts: data.syncContacts)))
     }
     |> ignoreValues
+}
+
+/// 云湖邮箱登录:用 yunhuLoginWithEmail 拿 Authorization,设置 AuthorizedAccountState。
+/// 供 AuthorizationUI 的邮箱登录入口调用,复用手机登录的成功路径。
+public func authorizeYunhuWithEmail(accountManager: AccountManager<TelegramAccountManagerTypes>, account: UnauthorizedAccount, email: String, password: String, syncContacts: Bool) -> Signal<Void, AuthorizationCodeVerificationError> {
+    YunhuLog.log("authorizeYunhuWithEmail email=\(email)")
+    guard let core = yunhuCore() else {
+        YunhuLog.error("authorizeYunhuWithEmail: yunhuCore() == nil")
+        return .fail(.generic)
+    }
+    let deviceId = yunhuDeviceId(basePath: account.basePath)
+    return yunhuLoginWithEmail(yunhuCore: core, email: email, password: password, deviceId: deviceId)
+    |> mapToSignal { authorization -> Signal<Void, AuthorizationCodeVerificationError> in
+        guard case let .authorization(authorizationData) = authorization else {
+            return .fail(.generic)
+        }
+        let user = TelegramUser(user: authorizationData.user)
+        let state = AuthorizedAccountState(isTestingEnvironment: account.testingEnvironment, masterDatacenterId: account.masterDatacenterId, peerId: user.id, state: nil, invalidatedChannels: [])
+        return account.postbox.transaction { transaction -> Void in
+            initializedAppSettingsAfterLogin(transaction: transaction, appVersion: account.networkArguments.appVersion, syncContacts: syncContacts)
+            transaction.updatePeersInternal([user], update: { _, peer -> Peer? in
+                return peer
+            })
+            transaction.setState(state)
+            YunhuLog.log("authorizeYunhuWithEmail: set AuthorizedAccountState peerId=\(user.id)")
+        }
+        |> castError(AuthorizationCodeVerificationError.self)
+        |> mapToSignal { _ -> Signal<Void, AuthorizationCodeVerificationError> in
+            YunhuLog.log("authorizeYunhuWithEmail: switchToAuthorizedAccount")
+            return accountManager.transaction { transaction -> Void in
+                switchToAuthorizedAccount(transaction: transaction, account: account, isSupportUser: false)
+            }
+            |> castError(AuthorizationCodeVerificationError.self)
+        }
+    }
 }
 
 public enum AuthorizationPasswordVerificationError {
