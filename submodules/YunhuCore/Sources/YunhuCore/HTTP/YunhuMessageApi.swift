@@ -34,6 +34,41 @@ public final class YunhuMessageApi {
 
     /// 便捷构造并发送文本消息。
     public func sendText(chatId: String, chatType: Yh_ChatType, text: String, quoteMsgId: String? = nil, mentionedIds: [String] = []) -> Signal<Void, YunhuError> {
+        return self.sendTextLike(chatId: chatId, chatType: chatType, text: text, contentType: .text, quoteMsgId: quoteMsgId, mentionedIds: mentionedIds)
+    }
+
+    /// 便捷构造并发送 HTML 消息(富文本 HTML 源码作为 text 字段)。
+    public func sendHtml(chatId: String, chatType: Yh_ChatType, html: String, quoteMsgId: String? = nil, mentionedIds: [String] = []) -> Signal<Void, YunhuError> {
+        return self.sendTextLike(chatId: chatId, chatType: chatType, text: html, contentType: .html, quoteMsgId: quoteMsgId, mentionedIds: mentionedIds)
+    }
+
+    /// 便捷构造并发送 Markdown 消息(Markdown 源码作为 text 字段)。
+    public func sendMarkdown(chatId: String, chatType: Yh_ChatType, markdown: String, quoteMsgId: String? = nil, mentionedIds: [String] = []) -> Signal<Void, YunhuError> {
+        return self.sendTextLike(chatId: chatId, chatType: chatType, text: markdown, contentType: .markdown, quoteMsgId: quoteMsgId, mentionedIds: mentionedIds)
+    }
+
+    /// 便捷构造并发送图片消息(imageURL 为可访问的图片 URL)。
+    /// - Parameters:
+    ///   - width/height: 图片实际宽高,服务端不校验,建议如实填写。
+    public func sendImage(chatId: String, chatType: Yh_ChatType, imageURL: String, width: Int32 = 0, height: Int32 = 0, quoteMsgId: String? = nil) -> Signal<Void, YunhuError> {
+        var content = Yh_MsgContent()
+        content.imageURL = imageURL
+        content.width = width
+        content.height = height
+        var request = Yh_SendMsgRequest()
+        request.msgID = Self.generateMsgId()
+        request.chatID = chatId
+        request.chatType = chatType
+        request.content = content
+        request.contentType = .image
+        if let quoteMsgId = quoteMsgId {
+            request.quoteMsgID = quoteMsgId
+        }
+        return self.send(request)
+    }
+
+    /// 文本类消息(text/html/markdown 共用 MsgContent.text 字段,仅 content_type 不同)的统一构造。
+    private func sendTextLike(chatId: String, chatType: Yh_ChatType, text: String, contentType: Yh_ContentType, quoteMsgId: String?, mentionedIds: [String]) -> Signal<Void, YunhuError> {
         var content = Yh_MsgContent()
         content.text = text
         content.mentionedID = mentionedIds
@@ -42,7 +77,7 @@ public final class YunhuMessageApi {
         request.chatID = chatId
         request.chatType = chatType
         request.content = content
-        request.contentType = .text
+        request.contentType = contentType
         if let quoteMsgId = quoteMsgId {
             request.quoteMsgID = quoteMsgId
         }
@@ -58,13 +93,7 @@ public final class YunhuMessageApi {
         request.msgID = msgId
         request.chatType = chatType
         request.chatID = chatId
-        return self.httpClient.protobuf(path: "/v1/msg/list-message", request: request, responseType: Yh_ListMsgResponse.self)
-        |> mapThrowing { response in
-            if response.status.code != 0 {
-                throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
-            }
-            return response
-        }
+        return self.httpClient.protobufChecked(path: "/v1/msg/list-message", request: request, responseType: Yh_ListMsgResponse.self)
     }
 
     /// 按消息序列列出(POST /v1/msg/list-message-by-seq,不含指定序列消息)。
@@ -73,13 +102,7 @@ public final class YunhuMessageApi {
         request.msgStart = msgStart
         request.chatType = chatType
         request.chatID = chatId
-        return self.httpClient.protobuf(path: "/v1/msg/list-message-by-seq", request: request, responseType: Yh_ListMsgResponse.self)
-        |> mapThrowing { response in
-            if response.status.code != 0 {
-                throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
-            }
-            return response
-        }
+        return self.httpClient.protobufChecked(path: "/v1/msg/list-message-by-seq", request: request, responseType: Yh_ListMsgResponse.self)
     }
 
     /// 按 mid-seq 列出(POST /v1/msg/list-message-by-mid-seq,包含指定消息,实际返回 count+1)。
@@ -90,13 +113,7 @@ public final class YunhuMessageApi {
         request.chatID = chatId
         request.msgCount = count
         request.msgID = msgId
-        return self.httpClient.protobuf(path: "/v1/msg/list-message-by-mid-seq", request: request, responseType: Yh_ListMsgResponse.self)
-        |> mapThrowing { response in
-            if response.status.code != 0 {
-                throw YunhuError.apiStatus(code: Int(response.status.code), msg: response.status.msg)
-            }
-            return response
-        }
+        return self.httpClient.protobufChecked(path: "/v1/msg/list-message-by-mid-seq", request: request, responseType: Yh_ListMsgResponse.self)
     }
 
     // MARK: - 撤回 / 删除 / 转发
@@ -121,13 +138,7 @@ public final class YunhuMessageApi {
 
     /// 删除消息(POST /v1/msg/delete,JSON)。这是长按删除,非撤回。
     public func delete(chatId: String, msgId: String, chatType: Int) -> Signal<Void, YunhuError> {
-        let body = DeleteMsgRequest(chatId: chatId, msgId: msgId, chatType: chatType)
-        return self.httpClient.json(path: "/v1/msg/delete", body: body, responseType: SimpleCodeResponse.self)
-        |> mapThrowing { response -> Void in
-            guard response.code == 1 else {
-                throw YunhuError.apiStatus(code: response.code, msg: response.msg)
-            }
-        }
+        return self.httpClient.jsonSimpleCode(path: "/v1/msg/delete", body: DeleteMsgRequest(chatId: chatId, msgId: msgId, chatType: chatType))
     }
 
     /// 转发消息(POST /v1/msg/msg-forward,JSON)。
@@ -137,12 +148,7 @@ public final class YunhuMessageApi {
             chatType: fromChatType,
             receive: to.map { ForwardMsgRequest.Target(chatId: $0.chatId, chatType: $0.chatType) }
         )
-        return self.httpClient.json(path: "/v1/msg/msg-forward", body: body, responseType: SimpleCodeResponse.self)
-        |> mapThrowing { response -> Void in
-            guard response.code == 1 else {
-                throw YunhuError.apiStatus(code: response.code, msg: response.msg)
-            }
-        }
+        return self.httpClient.jsonSimpleCode(path: "/v1/msg/msg-forward", body: body)
     }
 
     /// 按钮点击事件(POST /v1/msg/button-report,protobuf)。

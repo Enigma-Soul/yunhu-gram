@@ -79,7 +79,7 @@ public final class YunhuWsClient {
 
     /// 设置登录凭据并开始连接。token/userId 由 `YunhuAuth` 登录成功后注入。
     public func start(config: YunhuWsConfig) {
-        let _ = self.configAtomic.swap(config)
+        self.configAtomic.swap(config)
         self.shouldReconnect = true
         self.reconnectAttempt = 0
         self.connect()
@@ -87,9 +87,9 @@ public final class YunhuWsClient {
 
     /// 更新凭据(如 token 刷新),若已连接则重连以应用新 login 帧。
     public func update(config: YunhuWsConfig) {
-        let _ = self.configAtomic.swap(config)
+        self.configAtomic.swap(config)
         if self.socketTask != nil {
-            self.reconnect(reason: "凭据更新")
+            self.reconnect()
         }
     }
 
@@ -143,7 +143,7 @@ public final class YunhuWsClient {
             guard let self = self else { return }
             if self.heartbeatAckPending {
                 // 上一轮心跳未收到 ack,视为断线。
-                self.reconnect(reason: "心跳超时")
+                self.reconnect()
                 return
             }
             self.heartbeatAckPending = true
@@ -170,7 +170,7 @@ public final class YunhuWsClient {
                 // 继续接收下一帧。
                 self.startReceiveLoop()
             case .failure:
-                self.reconnect(reason: "接收失败")
+                self.reconnect()
             }
         }
     }
@@ -237,7 +237,7 @@ public final class YunhuWsClient {
             self.heartbeatAckPending = false
             self.framePipe.putNext(.heartbeatAck)
         case YunhuWsCmd.login:
-            let success = (json["code"] as? Int).map { $0 == 0 } ?? true
+            let success = (json["code"] as? Int).map { $0 == 1 } ?? true
             self.framePipe.putNext(.loginAck(success: success))
         default:
             break
@@ -246,7 +246,7 @@ public final class YunhuWsClient {
 
     // MARK: - Reconnect
 
-    private func reconnect(reason: String) {
+    private func reconnect() {
         self.teardown()
         guard self.shouldReconnect else { return }
         self.reconnectAttempt += 1
@@ -256,7 +256,6 @@ public final class YunhuWsClient {
             guard let self = self, self.shouldReconnect else { return }
             self.connect()
         }
-        _ = reason
     }
 
     private func backoffDelay(for attempt: Int) -> TimeInterval {

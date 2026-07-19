@@ -16,7 +16,7 @@ public enum YunhuError: Error {
     case jsonDecode(Error)
     case jsonEncode(Error)
 
-    /// 云湖业务状态错误: 服务端返回的 Status.code != 0,携带 code 与 msg。
+    /// 云湖业务状态错误: 服务端返回的 Status.code != 1,携带 code 与 msg。
     case apiStatus(code: Int, msg: String)
 
     /// 鉴权相关: 未登录、token 失效、登录失败等。
