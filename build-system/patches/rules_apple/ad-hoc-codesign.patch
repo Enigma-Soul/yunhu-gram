@@ -1,0 +1,44 @@
+diff --git a/apple/internal/codesigning_support.bzl b/apple/internal/codesigning_support.bzl
+index 61bbc88a..ee1f4d96 100644
+--- a/apple/internal/codesigning_support.bzl
++++ b/apple/internal/codesigning_support.bzl
+@@ -218,12 +218,13 @@ def _validate_provisioning_profile(
+         provisioning_profile):
+     # Verify that a provisioning profile was provided for device builds on
+     # platforms that require it.
++    # 本地 patch(不提交):device 构建且无 provisioning_profile 时不再 fail,
++    # 允许产出未签名/ad-hoc IPA(供 LiveContainer 重签)。codesign 步骤会因
++    # profile=None 自动回退到 ad-hoc "-" 签名。
+     if (platform_prerequisites.platform.is_device and
+         rule_descriptor.requires_signing_for_device and
+         not provisioning_profile):
+-        fail("The provisioning_profile attribute must be set for device " +
+-             "builds on this platform (%s)." %
+-             platform_prerequisites.platform_type)
++        return
+ 
+ def _signing_command_lines(
+         *,
+diff --git a/apple/internal/partials/provisioning_profile.bzl b/apple/internal/partials/provisioning_profile.bzl
+index 9e3549ed..1ecbfeab 100644
+--- a/apple/internal/partials/provisioning_profile.bzl
++++ b/apple/internal/partials/provisioning_profile.bzl
+@@ -37,12 +37,13 @@ def _provisioning_profile_partial_impl(
+         rule_label):
+     """Implementation for the provisioning profile partial."""
+ 
++    # 本地 patch(不提交):profile=None 时跳过 embedding 而非 fail。
++    # 原逻辑在 device 构建且未设 provisioning_profile 时直接 fail,阻碍产出
++    # 未签名/ad-hoc IPA(用于 LiveContainer 重签)。此处改为返回空 bundle_files,
++    # 让 codesign 步骤因 profile=None 自动回退到 ad-hoc "-" 签名。
+     if not profile_artifact:
+-        fail(
+-            "\n".join([
+-                "ERROR: In {}:".format(str(rule_label)),
+-                "Building for device, but no provisioning_profile attribute was set.",
+-            ]),
++        return struct(
++            bundle_files = [],
+         )
+ 
+     # Create intermediate file with proper name for the binary.
