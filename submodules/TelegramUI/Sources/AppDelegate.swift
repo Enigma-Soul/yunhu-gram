@@ -325,6 +325,17 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         precondition(!testIsLaunched)
         testIsLaunched = true
+        // 安装崩溃捕获:未捕获异常 + 信号(SIGABRT/SIGSEGV/SIGILL/SIGBUS)转 os_log,
+        // LiveContainer 下拿不到系统 crash report,这样能在日志看到崩溃信息。
+        yunhuInstallCrashCapture()
+        // 文件日志:os_log buffer 崩溃时可能丢失,文件同步写保留最后日志。
+        // 写 Documents 目录(LiveContainer 下可通过 Filza/iMazing 访问),不用 app group(全能签无)。
+        let docsPath = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true)[0]
+        let logPath = docsPath + "/yunhu-app.log"
+        YunhuLog.logFile = logPath
+        // 每次启动清空旧日志(只保留本次)。
+        try? "".write(toFile: logPath, atomically: true, encoding: .utf8)
+        YunhuLog.log("file log -> \(logPath)")
         YunhuLog.log("AppDelegate didFinishLaunching start")
 
         // 云湖后端注入:用 UserDefaults 持久化会话,app 重启后恢复 token。
@@ -541,21 +552,23 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
         YunhuLog.log("appGroup=\(appGroupName) url=\(maybeAppGroupUrl?.path ?? "nil")")
 
-        // 云湖:yunhuCore 无 token(未登录)时,清掉残留的 postbox 数据(telegram-data),
-        // 强制回到未登录状态。LiveContainer 卸载内嵌 app 删不掉 app group 里的 postbox,
-        // 不清的话会跳过登录直接进 Chat 页(但 yunhuCore 无 token,所有请求失败)。
+        // 云湖:yunhuCore 无 token(未登录)时,清掉残留的 postbox + account metadata,
+        // 强制回到未登录状态。LiveContainer 卸载内嵌 app 删不掉 app group 里的数据,
+        // 不清的话会加载残留的损坏 account(状态不一致)导致后续崩溃。
         if let appGroupUrl = maybeAppGroupUrl, yunhuCore()?.httpClient.hasToken != true {
             let rootPath = rootPathForBasePath(appGroupUrl.path)
             if FileManager.default.fileExists(atPath: rootPath) {
-                YunhuLog.log("no token, clearing stale postbox at \(rootPath)")
+                YunhuLog.log("no token, clearing stale data at \(rootPath)")
                 try? FileManager.default.removeItem(atPath: rootPath)
             }
         }
 
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig
+        YunhuLog.log("BuildConfig done apiId=\(buildConfig.apiId)")
         let signatureDict = BuildConfigExtra.signatureDict()
-        
+        YunhuLog.log("signatureDict done")
+
         let apiId: Int32 = buildConfig.apiId
         let apiHash: String = buildConfig.apiHash
         let languagesCategory = "ios"
@@ -682,6 +695,8 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             LoggingSettings.defaultSettings = LoggingSettings(logToFile: false, logToConsole: false, redactSensitiveData: true)
         }
         
+        YunhuLog.log("networkArguments done")
+
         let isUITest = CommandLine.arguments.contains("--ui-test")
 
         let rootPath: String
@@ -1029,12 +1044,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 UINavigationController.attemptRotationToDeviceOrientation()
             }
         })
-        
+
+        YunhuLog.log("before AccountManager rootPath=\(rootPath)")
         let accountManager = AccountManager<TelegramAccountManagerTypes>(basePath: rootPath + "/accounts-metadata", isTemporary: false, isReadOnly: false, useCaches: true, removeDatabaseOnError: true)
         self.accountManager = accountManager
+        YunhuLog.log("AccountManager done")
 
         telegramUIDeclareEncodables()
+        YunhuLog.log("telegramUIDeclareEncodables done")
         initializeAccountManagement()
+        YunhuLog.log("initializeAccountManagement done")
 
         if isUITest,
            let deleteIdx = CommandLine.arguments.firstIndex(of: "--delete-test-account"),
@@ -1072,12 +1091,15 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             return true
         }
 
+        YunhuLog.log("after isUITest block")
+
         let pushRegistry = PKPushRegistry(queue: .main)
         if #available(iOS 9.0, *) {
             pushRegistry.desiredPushTypes = Set([.voIP])
         }
         self.pushRegistry = pushRegistry
         pushRegistry.delegate = self
+        YunhuLog.log("pushRegistry done")
 
         self.accountManagerState = extractAccountManagerState(records: accountManager._internalAccountRecordsSync())
         let _ = (accountManager.accountRecords()
@@ -1098,6 +1120,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         }
         |> deliverOnMainQueue
         |> mapToSignal { accountManager, initialPresentationDataAndSettings -> Signal<(SharedApplicationContext, LoggingSettings), NoError> in
+            YunhuLog.log("sharedContextSignal closure start")
             self.mainWindow?.hostView.containerView.backgroundColor =  initialPresentationDataAndSettings.presentationData.theme.chatList.backgroundColor
             
             let legacyBasePath = appGroupUrl.path
@@ -1108,6 +1131,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             })
             
             var setPresentationCall: ((PresentationCall?) -> Void)?
+            YunhuLog.log("before SharedAccountContextImpl")
             let sharedContext = SharedAccountContextImpl(mainWindow: self.mainWindow, sharedContainerPath: legacyBasePath, basePath: rootPath, encryptionParameters: encryptionParameters, accountManager: accountManager, appLockContext: appLockContext, notificationController: nil, applicationBindings: applicationBindings, initialPresentationDataAndSettings: initialPresentationDataAndSettings, networkArguments: networkArguments, hasInAppPurchases: buildConfig.isAppStoreBuild && buildConfig.apiId == 1, rootPath: rootPath, legacyBasePath: legacyBasePath, apsNotificationToken: self.notificationTokenPromise.get() |> map(Optional.init), voipNotificationToken: self.voipTokenPromise.get() |> map(Optional.init), firebaseSecretStream: self.firebaseSecretStream.get(), setNotificationCall: { call in
                 setPresentationCall?(call)
             }, navigateToChat: { accountId, peerId, messageId, alwaysKeepMessageId in
@@ -1211,26 +1235,34 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 return sharedContext.currentPresentationData.with({ $0 })
             })
             let sharedApplicationContext = SharedApplicationContext(sharedContext: sharedContext, notificationManager: notificationManager, wakeupManager: wakeupManager)
-            sharedApplicationContext.sharedContext.mediaManager.overlayMediaManager.attachOverlayMediaController(sharedApplicationContext.overlayMediaController)
-            
+            YunhuLog.log("SharedApplicationContext done")
+            // 注:attachOverlayMediaController 此处疑似崩溃,暂时跳过排查。
+            // sharedApplicationContext.sharedContext.mediaManager.overlayMediaManager.attachOverlayMediaController(sharedApplicationContext.overlayMediaController)
+            YunhuLog.log("attachOverlayMediaController skipped")
+
             return accountManager.transaction { transaction -> (SharedApplicationContext, LoggingSettings) in
                 return (sharedApplicationContext, transaction.getSharedData(SharedDataKeys.loggingSettings)?.get(LoggingSettings.self) ?? LoggingSettings.defaultSettings)
             }
         }
+        YunhuLog.log("before sharedContextPromise.set")
         self.sharedContextPromise.set(sharedContextSignal
         |> mapToSignal { sharedApplicationContext, loggingSettings -> Signal<SharedApplicationContext, NoError> in
+            YunhuLog.log("sharedContextPromise mapToSignal start")
             Logger.shared.logToFile = loggingSettings.logToFile
             Logger.shared.logToConsole = loggingSettings.logToConsole
             Logger.shared.redactSensitiveData = loggingSettings.redactSensitiveData
-            
+            YunhuLog.fault("sharedContextPromise mapToSignal before single")
+
             return .single(sharedApplicationContext)
         })
             
         self.context.set(self.sharedContextPromise.get()
         |> deliverOnMainQueue
         |> mapToSignal { sharedApplicationContext -> Signal<AuthorizedApplicationContext?, NoError> in
+            YunhuLog.fault("context.set mapToSignal start")
             return sharedApplicationContext.sharedContext.activeAccountContexts
             |> map { primary, _, _ -> AccountContext? in
+                YunhuLog.fault("activeAccountContexts map primary=\(primary == nil ? "nil" : "set")")
                 return primary
             }
             |> distinctUntilChanged(isEqual: { lhs, rhs in
@@ -1240,6 +1272,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 return true
             })
             |> mapToSignal { context -> Signal<(AccountContext, CallListSettings)?, NoError> in
+                YunhuLog.fault("context mapToSignal context=\(context == nil ? "nil" : "set")")
                 return sharedApplicationContext.sharedContext.accountManager.transaction { transaction -> CallListSettings? in
                     return transaction.getSharedData(ApplicationSpecificSharedDataKeys.callListSettings)?.get(CallListSettings.self)
                 }
@@ -1262,6 +1295,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             }
             |> deliverOnMainQueue
             |> map { accountAndSettings -> AuthorizedApplicationContext? in
+                YunhuLog.fault("map accountAndSettings =\(accountAndSettings == nil ? "nil" : "set")")
                 return accountAndSettings.flatMap { context, callListSettings in
                     return AuthorizedApplicationContext(sharedApplicationContext: sharedApplicationContext, mainWindow: self.mainWindow, context: context as! AccountContextImpl, accountManager: sharedApplicationContext.sharedContext.accountManager, showCallsTab: callListSettings.showTab, reinitializedNotificationSettings: {
                         let _ = (self.context.get()
@@ -1279,8 +1313,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         self.authContext.set(self.sharedContextPromise.get()
         |> deliverOnMainQueue
         |> mapToSignal { sharedApplicationContext -> Signal<UnauthorizedApplicationContext?, NoError> in
+            YunhuLog.fault("authContext.set mapToSignal start")
             return sharedApplicationContext.sharedContext.activeAccountContexts
             |> map { primary, accounts, auth -> (AccountContext?, UnauthorizedAccount, [AccountContext])? in
+                YunhuLog.fault("authContext activeAccounts map auth=\(auth == nil ? "nil" : "set")")
                 if let auth = auth {
                     return (primary, auth, Array(accounts.map({ $0.1 })))
                 } else {
@@ -1295,6 +1331,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             })
             |> mapToSignal { authAndAccounts -> Signal<(UnauthorizedAccount, ((String, AccountRecordId, Bool)?, [(String, AccountRecordId, Bool)]))?, NoError> in
                 if let (primary, auth, accounts) = authAndAccounts {
+                    YunhuLog.fault("authContext mapToSignal auth set, accounts=\(accounts.count)")
                     let phoneNumbers = combineLatest(accounts.map { context -> Signal<(AccountRecordId, String, Bool)?, NoError> in
                         return context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
                         |> map { peer -> (AccountRecordId, String, Bool)? in
@@ -1307,6 +1344,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                     })
                     return phoneNumbers
                     |> map { phoneNumbers -> (UnauthorizedAccount, ((String, AccountRecordId, Bool)?, [(String, AccountRecordId, Bool)]))? in
+                        YunhuLog.fault("authContext phoneNumbers map count=\(phoneNumbers.count)")
                         var primaryNumber: (String, AccountRecordId, Bool)?
                         if let primary = primary {
                             for idAndNumber in phoneNumbers {
@@ -1324,6 +1362,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             }
             |> deliverOnMainQueue
             |> map { accountAndSettings -> UnauthorizedApplicationContext? in
+                YunhuLog.fault("authContext map accountAndSettings=\(accountAndSettings == nil ? "nil" : "set")")
                 return accountAndSettings.flatMap { account, otherAccountPhoneNumbers in
                     return UnauthorizedApplicationContext(apiId: buildConfig.apiId, apiHash: buildConfig.apiHash, sharedContext: sharedApplicationContext.sharedContext, account: account, otherAccountPhoneNumbers: otherAccountPhoneNumbers)
                 }
@@ -1335,6 +1374,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let startTime = CFAbsoluteTimeGetCurrent()
         self.contextDisposable.set((self.context.get()
         |> deliverOnMainQueue).start(next: { context in
+            YunhuLog.fault("context.get next start, context=\(context == nil ? "nil" : "set")")
             print("Application: context took \(CFAbsoluteTimeGetCurrent() - startTime) to become available")
             
             var network: Network?
@@ -1387,9 +1427,13 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                     self.resetIntentsIfNeeded(context: context.context)
                 }))
             } else {
+                YunhuLog.fault("context.get next else branch")
                 self.mainWindow.viewController = nil
+                YunhuLog.fault("context.get else: viewController=nil done")
                 self.mainWindow.topLevelOverlayControllers = []
+                YunhuLog.fault("context.get else: topLevelOverlayControllers=[] done")
                 contextReadyDisposable.set(nil)
+                YunhuLog.fault("context.get else: done")
             }
         }))
         
@@ -1397,10 +1441,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         
         self.authContextDisposable.set((self.authContext.get()
         |> deliverOnMainQueue).start(next: { context in
+            YunhuLog.fault("authContext.get next start, context=\(context == nil ? "nil" : "set")")
             var network: Network?
             if let context = context {
                 network = context.account.network
             }
+            YunhuLog.fault("authContext.get next network=\(network == nil ? "nil" : "set")")
             
             Logger.shared.log("App \(self.episodeId)", "received auth context \(String(describing: context)) account \(String(describing: context?.account.id)) network \(String(describing: network))")
             
@@ -1428,10 +1474,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             self.authContextValue = context
             if let context = context {
                 let presentationData = context.sharedContext.currentPresentationData.with({ $0 })
-                
+
                 let progressSignal = Signal<Never, NoError> { [weak self] subscriber in
+                    YunhuLog.fault("progressSignal start")
                     let statusController = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
                     self?.mainWindow.present(statusController, on: .root)
+                    YunhuLog.fault("progressSignal presented statusController")
                     return ActionDisposable { [weak statusController] in
                         Queue.mainQueue().async() {
                             statusController?.dismiss()
@@ -1440,13 +1488,21 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 }
                 |> runOn(Queue.mainQueue())
                 |> delay(0.5, queue: Queue.mainQueue())
+                YunhuLog.fault("before progressSignal.start")
                 let progressDisposable = progressSignal.start()
+                YunhuLog.fault("progressSignal.start done")
                 
                 let isReady: Signal<Bool, NoError> = context.isReady.get()
+                YunhuLog.fault("authContext.get next before isReady")
+                // 心跳:0.3s / 2s / 5s 后打日志,确认进程存活与 isReady 时机。
+                Queue.mainQueue().after(0.3, { YunhuLog.fault("heartbeat 0.3s") })
+                Queue.mainQueue().after(2.0, { YunhuLog.fault("heartbeat 2s") })
+                Queue.mainQueue().after(5.0, { YunhuLog.fault("heartbeat 5s, app alive") })
                 authContextReadyDisposable.set((isReady
                 |> filter { $0 }
                 |> take(1)
                 |> deliverOnMainQueue).start(next: { _ in
+                    YunhuLog.fault("authContext isReady true, presenting rootController")
                     progressDisposable.dispose()
                     self.mainWindow.present(context.rootController, on: .root)
                 }))
@@ -1709,7 +1765,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 }))
             }
         })
-                
+        YunhuLog.log("didFinishLaunching returning true")
         return true
     }
     

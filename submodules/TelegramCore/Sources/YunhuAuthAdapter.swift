@@ -3,6 +3,9 @@ import TelegramApi
 import MtProtoKit
 import SwiftSignalKit
 import Postbox
+#if canImport(Darwin)
+import Darwin
+#endif
 import YunhuCore
 
 // 云湖登录适配层:把 YunhuAuth 的登录结果转换为 TelegramCore 期望的
@@ -199,5 +202,25 @@ private func yunhuMapAuthError(_ error: YunhuError) -> AuthorizationCodeVerifica
         return .generic
     default:
         return .generic
+    }
+}
+
+// MARK: - 崩溃捕获
+
+/// 安装未捕获异常处理器 + 关键信号处理,把崩溃信息通过 YunhuLog 写入 os_log。
+/// LiveContainer 下拿不到系统 crash report(.ips),这样能在设备日志看到崩溃原因与堆栈。
+/// 仅用于诊断,不改变崩溃行为(记录后仍让进程终止)。
+public func yunhuInstallCrashCapture() {
+    NSSetUncaughtExceptionHandler { exception in
+        YunhuLog.fault("CRASH: \(exception.name.rawValue) - \(exception.reason ?? "")")
+        YunhuLog.fault("stack: \(exception.callStackSymbols.joined(separator: "\n"))")
+    }
+    let signals: [Int32] = [SIGABRT, SIGSEGV, SIGILL, SIGBUS, SIGFPE, SIGPIPE]
+    for sig in signals {
+        signal(sig) { sigNum in
+            YunhuLog.fault("CRASH: signal \(sigNum)")
+            signal(sigNum, SIG_DFL)
+            raise(sigNum)
+        }
     }
 }

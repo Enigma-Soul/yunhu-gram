@@ -112,10 +112,12 @@ func yunhuGetHistory<T>(parameters: [(String, ConstructorParameterDescription)],
     let peerKey = peerId.id._internalGetInt64Value()
     YunhuLog.log("getHistory chatId=\(chatId) type=\(chatType) offsetId=\(offsetId)")
 
-    // 首次(offsetId>=10_000_000,是会话列表的 sendTimestamp)或 offsetId<=1:拉最新。
-    // 翻页(offsetId<10_000_000):从缓存查 msgSeq->msgId(uuid),用 list(msgId:uuid) 拉更旧。
-    // 缓存未命中:返回空,停止翻页(避免死循环)。
-    // 注:msgSeq 超 1000 万后阈值失效,长期隐患(见 §5.7),后续用固定占位 id 根治。
+    // 翻页逻辑:首次(offsetId>=10_000_000,是会话列表的 sendTimestamp;或 offsetId<=1)
+    // 拉最新(msgId="");翻页(offsetId<10_000_000)从缓存查 msgSeq->msgId(uuid) 拉更旧,
+    // 缓存未命中返回空停止翻页防死循环。
+    // 阈值 10_000_000 区分 sendTimestamp(秒级,~1.7e9)与 msgSeq(从 1 递增)。
+    // 注:单会话消息数超 1000 万后 msgSeq 可能越过阈值,此阈值方案失效。实际会话极少达到,
+    // 真正根治需让 Telegram 用 msgSeq 作 topMessage(需改会话列表拉取后回填逻辑),暂缓。
     let isFirstPage = offsetId <= 1 || offsetId >= 10_000_000
     let msgIdForPagination: String
     if isFirstPage {
@@ -185,10 +187,12 @@ func yunhuBuildMessages(from response: Yh_ListMsgResponse, peerId: PeerId, accou
         let msgIntId = Int32(truncatingIfNeeded: item.msgSeq & 0x7FFFFFFF)
         let safeMsgId = msgIntId == 0 ? 1 : msgIntId
         let senderPeerId = yunhuPeerId(chatId: item.sender.chatID, chatType: item.sender.chatType)
-        let isOutgoing = item.direction == "right"
+        // 用 senderPeerId == accountPeerId 判断 outgoing,不依赖云湖 direction 字段
+        // (direction 可靠性待确认,见 §5.5;sender.chatID == 自己 userId 更可靠)。
+        let isOutgoing = accountPeerId == senderPeerId
         let fromId: Api.Peer? = isOutgoing ? accountPeerId.map(yunhuApiPeer) : yunhuApiPeer(peerId: senderPeerId)
         let timestamp = Int32(item.sendTime / 1000)
-        YunhuLog.log("msg seq=\(item.msgSeq) id=\(safeMsgId) dir=\(item.direction) type=\(item.contentType) text=\(item.content.text.prefix(30))")
+        YunhuLog.log("msg seq=\(item.msgSeq) id=\(safeMsgId) outgoing=\(isOutgoing) dir=\(item.direction) type=\(item.contentType) text=\(item.content.text.prefix(30))")
 
         // 云湖消息降级:text/image 支持;其余类型(markdown/html/file/audio/sticker 等)
         // 暂显示占位文案,避免空气泡或源码刷屏。

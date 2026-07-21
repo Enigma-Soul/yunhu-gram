@@ -46,6 +46,33 @@ func interceptWithYunhu<T>(_ data: (FunctionDescription, Buffer, DeserializeFunc
         // 云湖无文件夹概念。返回空 filter 列表,避免 Telegram 默认创建 Archive folder
         // 把所有会话折叠进去并反复提示 "This is Your Archive"。
         return yunhuBox(Api.messages.DialogFilters.dialogFilters(Api.messages.DialogFilters.Cons_dialogFilters(flags: 0, filters: [])), parser: parser)
+    case "help.getConfig":
+        // 返回最小合法 Config,让 app 启动初始化通过(ManagedConfigurationUpdates 消费)。
+        // 云湖无 dc 概念,dcOptions 空;各限制用 Telegram 默认值。
+        // 参数多,拆成局部变量避免编译器 type-check 超时。
+        let config = Api.Config.Cons_config(
+            flags: 0, date: 0, expires: 0, testMode: .boolFalse, thisDc: 1,
+            dcOptions: [], dcTxtDomainName: "",
+            chatSizeMax: 200, megagroupSizeMax: 200000, forwardedCountMax: 100,
+            onlineUpdatePeriodMs: 120000, offlineBlurTimeoutMs: 5000, offlineIdleTimeoutMs: 30000,
+            onlineCloudTimeoutMs: 300000, notifyCloudDelayMs: 30000, notifyDefaultDelayMs: 1500,
+            pushChatPeriodMs: 60000, pushChatLimit: 2, editTimeLimit: 172800,
+            revokeTimeLimit: 2147483647, revokePmTimeLimit: 2147483647,
+            ratingEDecay: 241920, stickersRecentLimit: 200, channelsReadMediaPeriod: 86400,
+            tmpSessions: nil,
+            callReceiveTimeoutMs: 30000, callRingTimeoutMs: 90000,
+            callConnectTimeoutMs: 30000, callPacketTimeoutMs: 10000,
+            meUrlPrefix: "https://t.me/", autoupdateUrlPrefix: nil,
+            gifSearchUsername: nil, venueSearchUsername: nil,
+            imgSearchUsername: nil, staticMapsProvider: nil,
+            captionLengthMax: 1024, messageLengthMax: 4096, webfileDcId: 1,
+            suggestedLangCode: nil, langPackVersion: nil, baseLangPackVersion: nil,
+            reactionsDefault: nil, autologinToken: nil
+        )
+        return yunhuBox(Api.Config.config(config), parser: parser)
+    case "messages.getDefaultHistoryTTL":
+        // 云湖无消息自动销毁,返回 period=0(永久)。
+        return yunhuBox(Api.DefaultHistoryTTL.defaultHistoryTTL(Api.DefaultHistoryTTL.Cons_defaultHistoryTTL(period: 0)), parser: parser)
     default:
         return nil
     }
